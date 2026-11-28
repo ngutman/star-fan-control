@@ -40,7 +40,7 @@ class RadioTests(unittest.TestCase):
         module.SyncMode = types.SimpleNamespace(NO_PREAMBLE_AND_SYNC_WORD=0)
         module.PacketLengthMode = types.SimpleNamespace(FIXED=0)
         addresses = types.ModuleType('cc1101.addresses')
-        addresses.StrobeAddress = types.SimpleNamespace(SIDLE=0x36)
+        addresses.StrobeAddress = types.SimpleNamespace(SIDLE=0x36, SFTX=0x3B)
         addresses.StatusRegisterAddress = types.SimpleNamespace(MARCSTATE=0x35)
         patch.dict('sys.modules', {'cc1101': module, 'cc1101.addresses': addresses}).start()
         patch.dict(os.environ, {'FAN_RADIO_LOCK': self.path}).start()
@@ -57,7 +57,7 @@ class RadioTests(unittest.TestCase):
         with self.assertRaisesRegex(RadioError, 'underflow'):
             send(Transmission((b'one', b'two')))
         self.assertEqual(self.sent, [b'one'])
-        self.assertEqual(self.strobes, [0x36])
+        self.assertEqual(self.strobes, [0x36, 0x3B])
         with radio_lock(self.path, timeout=0): pass
 
     def test_timeout_is_bounded(self):
@@ -65,12 +65,38 @@ class RadioTests(unittest.TestCase):
         with patch('radio.time.monotonic', side_effect=[0, 0, 2]):
             with self.assertRaisesRegex(RadioError, 'timed out'):
                 send(Transmission((b'one',)))
-        self.assertEqual(self.strobes, [0x36])
+        self.assertEqual(self.strobes, [0x36, 0x3B])
 
     def test_fifo_limits(self):
         for packets in ((), (b'',), (b'a' * 65,)):
             with self.assertRaises(ValueError): send(Transmission(packets))
         self.assertEqual(self.sent, [])
+
+    def test_fifo_limits_validated_before_cc1101_import(self):
+        with patch.dict('sys.modules', {'cc1101': None, 'cc1101.addresses': None}):
+            with self.assertRaises(ValueError):
+                send(Transmission(()))
+
+    def test_missing_cc1101_or_lock_error_raises_radio_error(self):
+        with patch.dict('sys.modules', {'cc1101': None, 'cc1101.addresses': None}):
+            with self.assertRaises(RadioError):
+                send(Transmission((b'one',)))
+        with patch('radio.radio_lock', side_effect=PermissionError('denied')):
+            with self.assertRaises(RadioError):
+                send(Transmission((b'one',)))
+
+    def test_cleanup_failure_does_not_mask_transmission_error(self):
+        self.states = [22]
+        import cc1101
+        orig_strobe = cc1101.CC1101._command_strobe
+        def failing_strobe(_self, _value):
+            raise RuntimeError('spi bus dead')
+        cc1101.CC1101._command_strobe = failing_strobe
+        try:
+            with self.assertRaisesRegex(RadioError, 'underflow'):
+                send(Transmission((b'one',)))
+        finally:
+            cc1101.CC1101._command_strobe = orig_strobe
 
     def test_process_lock_contention_and_release(self):
         ctx = multiprocessing.get_context('spawn')

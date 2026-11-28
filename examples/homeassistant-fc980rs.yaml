@@ -2,8 +2,8 @@
 # Replace a1b2c3 with the three-byte prefix captured from YOUR remote.
 rest_command:
   living_room_fan_control:
-    url: "http://192.168.1.141:5003/control/fc980rs/a1b2c3/{{ command }}"
-    method: GET
+    url: "http://<YOUR_RASPBERRY_PI_ADDRESS>:5003/control/fc980rs/a1b2c3/{{ command }}"
+    method: POST
 
 input_boolean:
   living_room_fan_state:
