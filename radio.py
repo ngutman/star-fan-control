@@ -38,15 +38,17 @@ def radio_lock(path=None, timeout=2.0):
 
 
 def send(transmission: Transmission):
-    # Import lazily so encoders/API can be tested without Raspberry Pi hardware.
-    import cc1101
-    from cc1101.addresses import StrobeAddress as Strobe, StatusRegisterAddress as Status
-
     if not transmission.packets or any(not 1 <= len(p) <= 64 for p in transmission.packets):
         raise ValueError('Packets must fit the 64-byte CC1101 FIFO')
-    with radio_lock():
-        try:
+
+    try:
+        # Import lazily so encoders/API can be tested without Raspberry Pi hardware.
+        import cc1101
+        from cc1101.addresses import StrobeAddress as Strobe, StatusRegisterAddress as Status
+
+        with radio_lock():
             with cc1101.CC1101() as device:
+                tx_failed = False
                 try:
                     device.set_base_frequency_hertz(433.92e6)
                     device.set_sync_mode(cc1101.SyncMode.NO_PREAMBLE_AND_SYNC_WORD)
@@ -71,13 +73,19 @@ def send(transmission: Transmission):
                         delay = transmission.minimum_interval - (time.monotonic() - started)
                         if delay > 0:
                             time.sleep(delay)
+                except BaseException:
+                    tx_failed = True
+                    raise
                 finally:
                     try:
                         device._command_strobe(Strobe.SIDLE)
+                        if tx_failed:
+                            device._command_strobe(getattr(Strobe, 'SFTX', 0x3B))
                     except Exception:
                         logger.exception('Could not restore radio to idle')
-                        raise RadioError('Could not restore radio to idle')
-        except RadioError:
-            raise
-        except Exception as exc:
-            raise RadioError('CC1101 transmission failed') from exc
+                        if not tx_failed:
+                            raise RadioError('Could not restore radio to idle')
+    except (RadioBusy, RadioError):
+        raise
+    except Exception as exc:
+        raise RadioError('CC1101 transmission failed') from exc
